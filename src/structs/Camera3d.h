@@ -10,8 +10,8 @@ struct Camera3d{
 	double fov {60.0 * SDL_PI_D/180.0};
 	double aspectRatio{};
 
-	double near {0.1};
-	double far {10.0};
+	double nearVal {0.1};
+	double farVal {10.0};
 
 	Matrix4x4 viewMat {};
 	Matrix4x4 projectionMat{};
@@ -45,7 +45,7 @@ struct Camera3d{
 
 	void UpdateProjMat()
 	{
-		projectionMat = Matrix4x4_CreateProjectionMatrix(fov, aspectRatio, near, far);
+		projectionMat = Matrix4x4_CreateProjectionMatrix(fov, aspectRatio, nearVal, farVal);
 	}
 	void UpdateAspectRatio(double w, double h)
 	{

@@ -4,19 +4,42 @@ set(CMAKE_CXX_STANDARD 23)
 # Toggle to set whether this is a prod build (ON) or debug (OFF)
 set(PRODUCTION_BUILD OFF CACHE BOOL "Make this a production build" FORCE)
 
+##################################
+##### HOT RELOADING SETTING ######
+##################################
+# If we are in a production build, we are not hot reloading. If we are, we need to ensure that 
+# executables and libraries both are compiled to the same folder because windows needs that setup
+# If we are on linux, we need to enable position-independent code for static libraries included in 
+# shared libraries. These options are run regardless because they have no effect on the other OS
+if(PRODUCTION_BUILD)
+       set(HOT_RELOADING OFF BOOL)
+else()
+       set(HOT_RELOADING ON BOOL)
+       set(CMAKE_RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+       set(CMAKE_LIBRARY_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+       set(CMAKE_POSITION_INDEPENDENT_CODE ON)
+endif()
+
 #####################################
 ##### STATIC LINK RUNTIME LIBS ######
 #####################################
 
-# Statically links the c and c++ runtime libraries. This is needed for game development, if the binaries
+# Statically links the c and c++ runtime libraries in a prod build. This is needed for game development, if the binaries
 # are to be distributed on windows, as dynamically linking the c and c++ runtime libraries is sketchy and
 # very version dependent on windows.
+# If developing the game, the multiple modules mean that static linking results in multiple libraries, multiple symbol definitions,
+# and the project refuses to run. Thus, default shared linking is used but SIMD optimizations are nevertheless enabled
+
 if(MSVC)
-       set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Release>:Release>")
-       set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+       if(NOT HOT_RELOADING)
+              set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Release>:Release>")
+              set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+       endif()
        add_compile_options(/arch:AVX2) # Ensures SIMD optimizations. Remove if triggers errors on apple device
 else()
-       add_link_options(-static-libstdc++ -static-libgcc)
+       if(NOT HOT_RELOADING)
+              add_link_options(-static-libstdc++ -static-libgcc)
+       endif()
        add_compile_options(-mavx2 -mfma) # Ensures SIMD optimizations. Remove if triggers errors on apple device
 endif()
 
@@ -38,6 +61,16 @@ set(SDLTTF_PLUTOSVG OFF CACHE BOOL "Disables the plutosvg external dependency" F
 set(SDLTTF_PLUTOVG OFF CACHE BOOL "Disables the plutovg external dependency" FORCE)
 set(SDLTTF_HARFBUZZ OFF CACHE BOOL "Disables the Harfbuzz external dependency" FORCE)
 
+# As with the CRTL, SDL must be linked shared in builds which are hot reloading
+# There is a lot of global state in SDL, including window management, so static linking is out of the question.
+if(HOT_RELOADING)
+       set(SDL_SHARED ON CACHE BOOL "Ensure SDL is built as a shared lib" FORCE)
+       set(SDL_STATIC OFF CACHE BOOL "Ensure SDL is built as a shared lib" FORCE)
+       # Needed for SDL-ttf specifically, as that reads from the CMAKE BUILD_SHARED_LIBS variable
+       set(BUILD_SHARED_LIBS ON)
+endif()
+
+
 ######################
 ##### LIBRARIES ######
 ######################
@@ -45,11 +78,23 @@ set(SDLTTF_HARFBUZZ OFF CACHE BOOL "Disables the Harfbuzz external dependency" F
 # -- Add Libraries --
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL3-3.4.12)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/SDL3_ttf-3.2.2)
+# Unset here because it is not needed elsewhere
+unset(BUILD_SHARED_LIBS)
 add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb_image)
+
+
+# As before, link statically in prod, link shared in non-prod
+# Ideally most imgui code should be non-prod only, but this is a stopgap
+
+if(HOT_RELOADING)
+       set(IMGUI_LINK_TYPE SHARED)
+else()
+       set(IMGUI_LINK_TYPE STATIC)
+endif()
 
 # AS imgui has no cmake, it must be compiled and statically linked manually
 set(IMGUI_DIR "${CMAKE_CURRENT_SOURCE_DIR}/third_party/imgui-1.92.8")
-add_library(imgui_lib STATIC
+add_library(imgui_lib ${IMGUI_LINK_TYPE}
        ${IMGUI_DIR}/imgui.cpp
        ${IMGUI_DIR}/imgui_draw.cpp
        ${IMGUI_DIR}/imgui_demo.cpp
@@ -64,10 +109,39 @@ target_include_directories(imgui_lib PUBLIC
        ${IMGUI_DIR}/backends
 )
 target_link_libraries(imgui_lib PUBLIC SDL3::SDL3)
+if(HOT_RELOADING)
+       if(MSVC)
+              target_compile_definitions(imgui_lib
+                     PRIVATE "IMGUI_API=__declspec(dllexport)"
+                     INTERFACE "IMGUI_API=__declspec(dllimport)"
+              )
+       else()
+              target_compile_definitions(imgui_lib
+                     PUBLIC "IMGUI_API=__attribute__((visibility(\"default\")))"
+              )
+       endif()
+endif()
+
 
 # Adds stb as a header-only library
 add_library(stb_header INTERFACE)
 target_include_directories(stb_header INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/third_party/stb/")
+
+############################
+##### SHARED SETTINGS ######
+############################
+# Generates a shared interface which can be used to set includes and link libraries for both the executable and the
+# game layers
+add_library(common_resources INTERFACE)
+target_include_directories(common_resources INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src/")
+target_link_libraries(common_resources INTERFACE
+       SDL3::SDL3
+       SDL3_ttf::SDL3_ttf
+       imgui_lib
+       stb_header
+       stb_image
+)
+
 
 ########################################
 ##### EXECUTABLE INCLUDES AND SRC ######
@@ -75,14 +149,39 @@ target_include_directories(stb_header INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/thi
 
 # --- Your executable ---
 #Bundles togetehr all cpp files in src recursively, so they can be added as an executable all as one
-file(GLOB_RECURSE MY_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
-add_executable(${CMAKE_PROJECT_NAME}
-    "${MY_SOURCES}"
-)
+file(GLOB_RECURSE GAME_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/*.cpp")
 
-# -- Include headers --
-#Path for include headers
-target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/")
+# Gets the files needed for the host exe, and removes them from the game glob
+file(GLOB_RECURSE EXE_SOURCES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/src/host/*.cpp")
+list(REMOVE_ITEM GAME_SOURCES ${EXE_SOURCES})
+
+# Links game library as a module, a library which cannot be linked at compile time
+# This is necessary for hot reloading, as a SHARED library needs to be properly linked
+if(HOT_RELOADING)
+       add_library(game_lib MODULE ${GAME_SOURCES})
+       set_target_properties(game_lib PROPERTIES PREFIX "")
+else()
+       add_library(game_lib STATIC ${GAME_SOURCES})
+endif()
+
+target_link_libraries(game_lib PRIVATE common_resources)
+
+add_executable(${CMAKE_PROJECT_NAME}
+    "${EXE_SOURCES}"
+)
+target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE common_resources)
+
+if(HOT_RELOADING)
+       # Links the linux library needed for hot reloading a library - windows does this by default
+       target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE ${CMAKE_DL_LIBS})
+       # Guarantees that game_lib is compiled before the project, but crucially does not actually link
+       add_dependencies(${CMAKE_PROJECT_NAME} game_lib)
+       # Creates the GAME_LIB_PATH preprocessor macro which makes it much easier to find the libraries 
+       # location
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GAME_LIB_PATH="$<TARGET_FILE:game_lib>")
+else()
+       target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE game_lib)
+endif()
 
 
 ####################################
@@ -91,16 +190,34 @@ target_include_directories(${CMAKE_PROJECT_NAME} PUBLIC "${CMAKE_CURRENT_SOURCE_
 
 # -- Preprocessor directives creation --
 if (PRODUCTION_BUILD)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC RESOURCES_PATH="./resources/")
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC PRODUCTION_BUILD=1)
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC RESOURCES_PATH="./resources/")
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC PRODUCTION_BUILD=1)
 else()
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC RESOURCES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/")
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC PRODUCTION_BUILD=0)
-    target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC SHADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/shaders")
-    set(SHADERS_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC RESOURCES_PATH="${CMAKE_CURRENT_SOURCE_DIR}/resources/")
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC PRODUCTION_BUILD=0)
+       target_compile_definitions(${CMAKE_PROJECT_NAME} PUBLIC SHADER_PATH="${CMAKE_CURRENT_SOURCE_DIR}/shaders")
+       set(SHADERS_OUTPUT_DIR "${CMAKE_CURRENT_SOURCE_DIR}/shaders")
 endif()
-# Creates the RESOURCES_PATH preprocessor macro which directs all file loading operations to the resources file
-
+# Creates the HOT_RELOAD macro for use in code
+if(HOT_RELOADING)
+       target_compile_definitions(common_resources INTERFACE HOT_RELOAD=1)
+       if(MSVC)
+              target_compile_definitions(game_lib
+                     PRIVATE "GAME_API=__declspec(dllexport)"
+                     INTERFACE "GAME_API=__declspec(dllimport)"
+              )
+              target_compile_definitions(${CMAKE_PROJECT_NAME}
+                     PRIVATE "GAME_API=__declspec(dllexport)"
+                     INTERFACE "GAME_API=__declspec(dllimport)"
+              )
+       else()
+              target_compile_definitions(common_resources
+                     INTERFACE "GAME_API=__attribute__((visibility(\"default\")))"
+              )
+       endif()
+else()
+       target_compile_definitions(common_resources INTERFACE HOT_RELOAD=0)
+endif()
 
 ############################
 ##### DISABLE CONSOLE ######
@@ -162,15 +279,18 @@ endmacro()
 
 compile_shaders()
 
-####################
-##### LINKING ######
-####################
+#############################
+##### HOT RELOAD BUILD ######
+#############################
 
-# -- Final linking step --
-target_link_libraries(${CMAKE_PROJECT_NAME} PRIVATE
-        SDL3::SDL3
-        SDL3_ttf::SDL3_ttf
-        imgui_lib
-        stb_header
-        stb_image
-)
+# Added to provide targets which can be rebuilt dynamically for hot reloading
+# Does not actually build anything, but means that CMAKE targetted towards
+if(HOT_RELOADING)
+       add_custom_target(hot_reload_all)
+       add_dependencies(hot_reload_all game_lib "${PROJECT_NAME}_shaders")
+       add_custom_target(hot_reload_lib)
+       add_dependencies(hot_reload_lib game_lib)
+       add_custom_target(hot_reload_shaders "${PROJECT_NAME}_shaders")
+endif()
+
+
