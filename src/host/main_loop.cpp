@@ -4,15 +4,12 @@
 #include "SDL3/SDL_loadso.h"
 #include "SDL3/SDL_stdinc.h"
 #include "SDL3/SDL_timer.h"
+#include <atomic>
 #include <cstddef>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_main.h>
-#include <fileapi.h>
 #include <iostream>
-#include <libloaderapi.h>
-#include <minwinbase.h>
-#include <minwindef.h>
-#include <winnt.h>
+#include <thread>
 #include "api.h"
 #include "imgui/dl_imgui_utils.h"
 #include "structs/Camera3d.h"
@@ -41,45 +38,7 @@ void SetTargetFPS(int fps)
 }
 
 #if HOT_RELOAD == 1
-SDL_SharedObject* gameLib {};
-SDL_PathInfo lastWriteTime{};
-void LoadApiFunctions()
-{
-    // Load dynamically imported functions into GameApi 
-    SDL_CopyFile(GAME_LIB_PATH, GAME_LIB_PATH ".tmp");
-    gameLib = SDL_LoadObject(GAME_LIB_PATH ".tmp");
 
-    SDL_FunctionPointer onLoad {SDL_LoadFunction(gameLib, "OnLoad")};
-    gameApi.OnLoad = reinterpret_cast<void*(*)(int&)>(onLoad);
-    SDL_FunctionPointer onUpdate {SDL_LoadFunction(gameLib, "OnUpdate")};
-    gameApi.OnUpdate = reinterpret_cast<void*(*)()>(onUpdate);
-    gameApi.OnLoad(hotReloadCount);
-
-    // Get the file attribute data of the lib
-    SDL_PathInfo data {};
-    SDL_GetPathInfo(GAME_LIB_PATH, &data);
-    lastWriteTime = data;
-}
-
-void CheckAndReload()
-{
-    SDL_PathInfo data {};
-    SDL_GetPathInfo(GAME_LIB_PATH, &data);
-    if(data.modify_time != lastWriteTime.modify_time)
-    {
-        SDL_UnloadObject(gameLib);
-        SDL_CopyFile(GAME_LIB_PATH, GAME_LIB_PATH ".tmp");
-        gameLib = SDL_LoadObject(GAME_LIB_PATH ".tmp");
-
-        SDL_FunctionPointer onLoad {SDL_LoadFunction(gameLib, "OnLoad")};
-        gameApi.OnLoad = reinterpret_cast<void*(*)(int&)>(onLoad);
-        SDL_FunctionPointer onUpdate {SDL_LoadFunction(gameLib, "OnUpdate")};
-        gameApi.OnUpdate = reinterpret_cast<void*(*)()>(onUpdate);
-        gameApi.OnLoad(hotReloadCount);
-        SDL_GetPathInfo(GAME_LIB_PATH, &data);
-        lastWriteTime = data;
-    }
-}
 #endif
 
 bool InitApp() {

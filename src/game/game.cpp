@@ -2,7 +2,7 @@
 #include <string>
 #include "api.h"
 
-const std::string TEXTGLOB {"2\n"};
+const std::string TEXTGLOB {"Goodbye\n"};
 int hotReloadCount {0};
 
 extern "C"{
