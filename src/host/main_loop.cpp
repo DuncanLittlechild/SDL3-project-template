@@ -1,5 +1,7 @@
+#include "SDL3/SDL_filesystem.h"
 #include "SDL3/SDL_gpu.h"
 #include "SDL3/SDL_init.h"
+#include "SDL3/SDL_loadso.h"
 #include "SDL3/SDL_stdinc.h"
 #include "SDL3/SDL_timer.h"
 #include <cstddef>
@@ -14,12 +16,6 @@
 #include "api.h"
 #include "imgui/dl_imgui_utils.h"
 #include "structs/Camera3d.h"
-
-#if (_WIN32)
-    #include <windows.h>
-    HMODULE gameLib {};
-    ULARGE_INTEGER lastWriteTime{};
-#endif
 
 GameApi gameApi {};
 static constexpr int width {1280};
@@ -45,53 +41,44 @@ void SetTargetFPS(int fps)
 }
 
 #if HOT_RELOAD == 1
+SDL_SharedObject* gameLib {};
+SDL_PathInfo lastWriteTime{};
 void LoadApiFunctions()
 {
-#if (_WIN32) 
     // Load dynamically imported functions into GameApi 
-    CopyFileA(GAME_LIB_PATH, GAME_LIB_PATH ".tmp", false);
-    gameLib = LoadLibraryA(GAME_LIB_PATH ".tmp");
-    FARPROC onLoad {GetProcAddress(gameLib, "OnLoad")};
-    gameApi.OnLoad = reinterpret_cast<void(*)(int&)>(onLoad);
-    FARPROC onUpdate {GetProcAddress(gameLib, "OnUpdate")};
-    gameApi.OnUpdate = reinterpret_cast<void(*)()>(onUpdate);
+    SDL_CopyFile(GAME_LIB_PATH, GAME_LIB_PATH ".tmp");
+    gameLib = SDL_LoadObject(GAME_LIB_PATH ".tmp");
+
+    SDL_FunctionPointer onLoad {SDL_LoadFunction(gameLib, "OnLoad")};
+    gameApi.OnLoad = reinterpret_cast<void*(*)(int&)>(onLoad);
+    SDL_FunctionPointer onUpdate {SDL_LoadFunction(gameLib, "OnUpdate")};
+    gameApi.OnUpdate = reinterpret_cast<void*(*)()>(onUpdate);
     gameApi.OnLoad(hotReloadCount);
 
     // Get the file attribute data of the lib
-    WIN32_FILE_ATTRIBUTE_DATA data {};
-    GetFileAttributesExA(GAME_LIB_PATH, GetFileExInfoStandard, &data);
-    lastWriteTime.HighPart = data.ftLastWriteTime.dwHighDateTime;
-    lastWriteTime.LowPart = data.ftLastWriteTime.dwLowDateTime;
-
-#else
-#endif
+    SDL_PathInfo data {};
+    SDL_GetPathInfo(GAME_LIB_PATH, &data);
+    lastWriteTime = data;
 }
 
 void CheckAndReload()
 {
-    #if (_WIN32)
-
-    WIN32_FILE_ATTRIBUTE_DATA data {};
-    GetFileAttributesExA(GAME_LIB_PATH, GetFileExInfoStandard, &data);
-    ULARGE_INTEGER tim {
-        .LowPart = data.ftLastWriteTime.dwLowDateTime,
-        .HighPart = data.ftLastWriteTime.dwHighDateTime,
-    };
-
-    if(tim.QuadPart != lastWriteTime.QuadPart)
+    SDL_PathInfo data {};
+    SDL_GetPathInfo(GAME_LIB_PATH, &data);
+    if(data.modify_time != lastWriteTime.modify_time)
     {
-        FreeLibrary(gameLib);
-        CopyFileA(GAME_LIB_PATH, GAME_LIB_PATH ".tmp", false);
-        gameLib = LoadLibraryA(GAME_LIB_PATH);
-        FARPROC onLoad {GetProcAddress(gameLib, "OnLoad")};
-        gameApi.OnLoad = reinterpret_cast<void(*)(int&)>(onLoad);
-        FARPROC onUpdate {GetProcAddress(gameLib, "OnUpdate")};
-        gameApi.OnUpdate = reinterpret_cast<void(*)()>(onUpdate);
+        SDL_UnloadObject(gameLib);
+        SDL_CopyFile(GAME_LIB_PATH, GAME_LIB_PATH ".tmp");
+        gameLib = SDL_LoadObject(GAME_LIB_PATH ".tmp");
+
+        SDL_FunctionPointer onLoad {SDL_LoadFunction(gameLib, "OnLoad")};
+        gameApi.OnLoad = reinterpret_cast<void*(*)(int&)>(onLoad);
+        SDL_FunctionPointer onUpdate {SDL_LoadFunction(gameLib, "OnUpdate")};
+        gameApi.OnUpdate = reinterpret_cast<void*(*)()>(onUpdate);
         gameApi.OnLoad(hotReloadCount);
-        lastWriteTime.QuadPart = tim.QuadPart;
+        SDL_GetPathInfo(GAME_LIB_PATH, &data);
+        lastWriteTime = data;
     }
-    #else
-    #endif
 }
 #endif
 
@@ -201,6 +188,9 @@ void QuitApp(){
     SDL_ReleaseWindowFromGPUDevice(device, window);
     SDL_DestroyWindow(window);
     SDL_DestroyGPUDevice(device);
+    #if HOT_RELOAD==1
+    SDL_UnloadObject(gameLib);
+    #endif
 }
 
 int main (int argc, char* argv[])
