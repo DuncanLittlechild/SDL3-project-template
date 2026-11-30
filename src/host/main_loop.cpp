@@ -13,6 +13,7 @@
 #include "api.h"
 #include "imgui/dl_imgui_utils.h"
 #include "structs/Camera3d.h"
+#include "hot_reloading.hpp"
 
 GameApi gameApi {};
 static constexpr int width {1280};
@@ -30,7 +31,6 @@ double FRAME_COUNT{0.0};
 double targetTimePerFrame {0.16};
 
 bool running {true};
-int hotReloadCount {0};
 
 void SetTargetFPS(int fps)
 {
@@ -88,7 +88,7 @@ bool InitApp() {
     InitImgui(device, window);
 
     #if HOT_RELOAD==1
-        LoadApiFunctions();
+        HOT_RELOADING::LoadApiFunctions(gameApi);
     #endif
 
     return SDL_APP_CONTINUE;
@@ -138,7 +138,9 @@ bool UpdateApp(float delta){
         SDL_EndGPURenderPass(renderPass);
         SDL_SubmitGPUCommandBuffer(commandBuffer);
     }
-    CheckAndReload();
+    #if HOT_RELOAD == 1
+    HOT_RELOADING::CheckAndReload(gameApi);
+    #endif
     return SDL_APP_CONTINUE;
 }
 
@@ -148,7 +150,7 @@ void QuitApp(){
     SDL_DestroyWindow(window);
     SDL_DestroyGPUDevice(device);
     #if HOT_RELOAD==1
-    SDL_UnloadObject(gameLib);
+    SDL_UnloadObject(HOT_RELOADING::gameLib);
     #endif
 }
 
